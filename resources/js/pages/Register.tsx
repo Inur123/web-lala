@@ -62,7 +62,13 @@ import {
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
+import { compressImageFile } from '@/lib/compress-image';
 import { cn } from '@/lib/utils';
+
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB per berkas
+const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024; // batas awal sebelum auto-kompres gambar
+const MAX_TOTAL_UPLOAD_BYTES = 90 * 1024 * 1024; // 90 MB total (di bawah batas server 95 MB)
+const UPLOAD_TIMEOUT_MS = 95_000;
 
 const FILE_FIELDS = [
     {
@@ -181,16 +187,90 @@ function readableFileSize(bytes: number) {
         : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function isImageFile(file: File) {
+    const extension = file.name.split('.').pop()?.toLowerCase();
+
+    return (
+        ['image/jpeg', 'image/png'].includes(file.type) ||
+        ['jpg', 'jpeg', 'png'].includes(extension ?? '')
+    );
+}
+
 function isFileAllowed(field: FileField, file: File) {
     const extension = file.name.split('.').pop()?.toLowerCase();
     const isPdf = file.type === 'application/pdf' || extension === 'pdf';
-    const isImage =
-        ['image/jpeg', 'image/png'].includes(file.type) ||
-        ['jpg', 'jpeg', 'png'].includes(extension ?? '');
+    const isImage = isImageFile(file);
 
     if (field.kind === 'pdf') return isPdf;
     if (field.kind === 'image') return isImage;
     return isPdf || isImage;
+}
+
+function resolveRegistrationErrorMessage(error: unknown): string {
+    if (!axios.isAxiosError(error)) {
+        return 'Gagal mengirim pendaftaran. Silakan coba lagi.';
+    }
+
+    if (!error.response) {
+        if (error.code === 'ECONNABORTED') {
+            return 'Waktu unggah habis. Periksa jaringan internet Anda atau kecilkan ukuran berkas lalu coba lagi.';
+        }
+
+        return 'Koneksi terputus saat mengunggah berkas. Periksa jaringan internet Anda lalu coba lagi.';
+    }
+
+    const { status, data } = error.response;
+    const responseData =
+        typeof data === 'object' && data !== null
+            ? (data as {
+                  error?: unknown;
+                  message?: unknown;
+                  errors?: Record<string, string[]>;
+              })
+            : null;
+
+    if (typeof responseData?.error === 'string' && responseData.error.trim()) {
+        return responseData.error;
+    }
+
+    const firstValidationError = responseData?.errors
+        ? Object.values(responseData.errors)[0]?.[0]
+        : null;
+    if (
+        typeof firstValidationError === 'string' &&
+        firstValidationError.trim()
+    ) {
+        return firstValidationError;
+    }
+
+    if (status === 413) {
+        return 'Total ukuran berkas terlalu besar untuk diproses server. Kecilkan ukuran berkas PDF atau foto lalu coba lagi.';
+    }
+
+    if (status === 419) {
+        return 'Sesi halaman sudah kedaluwarsa. Muat ulang halaman ini lalu kirim ulang pendaftaran.';
+    }
+
+    if (status === 429) {
+        return 'Terlalu banyak percobaan pendaftaran. Tunggu beberapa menit lalu coba lagi.';
+    }
+
+    if (status === 403) {
+        return 'Permintaan ditolak oleh sistem keamanan. Muat ulang halaman atau coba gunakan jaringan lain.';
+    }
+
+    if (status === 502 || status === 503 || status === 504 || status === 524) {
+        return 'Server sedang sibuk atau waktu pemrosesan habis. Silakan coba kirim ulang beberapa saat lagi.';
+    }
+
+    if (
+        typeof responseData?.message === 'string' &&
+        responseData.message.trim()
+    ) {
+        return responseData.message;
+    }
+
+    return 'Gagal mengirim pendaftaran. Silakan coba lagi.';
 }
 
 export default function Register({
@@ -201,6 +281,7 @@ export default function Register({
     turnstileSiteKey?: string | null;
 }) {
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [uploadProgress, setUploadProgress] = useState<number | null>(null);
     const [success, setSuccess] = useState(false);
     const [calendarOpen, setCalendarOpen] = useState(false);
     const [turnstileToken, setTurnstileToken] = useState('');
@@ -210,7 +291,22 @@ export default function Register({
     const [previews, setPreviews] = useState<Partial<Record<FileKey, string>>>(
         {},
     );
+    const [processingFields, setProcessingFields] = useState<
+        Partial<Record<FileKey, boolean>>
+    >({});
     const previewUrls = useRef<Partial<Record<FileKey, string>>>({});
+    const selectionSeq = useRef<Partial<Record<FileKey, number>>>({});
+
+    const selectedFilesCount = FILE_FIELDS.reduce(
+        (count, field) => (files[field.key] ? count + 1 : count),
+        0,
+    );
+    const totalUploadBytes = FILE_FIELDS.reduce(
+        (total, field) => total + (files[field.key]?.size ?? 0),
+        0,
+    );
+    const isTotalOverLimit = totalUploadBytes > MAX_TOTAL_UPLOAD_BYTES;
+    const isAnyFieldProcessing = Object.values(processingFields).some(Boolean);
 
     useEffect(() => {
         return () => {
@@ -246,12 +342,19 @@ export default function Register({
         setData((current) => ({ ...current, [key]: sanitized }));
     };
 
-    const handleFileChange = (field: FileField, file: File | null) => {
-        const oldUrl = previewUrls.current[field.key];
-        if (oldUrl) URL.revokeObjectURL(oldUrl);
+    const handleFileChange = async (field: FileField, file: File | null) => {
+        const currentSeq = (selectionSeq.current[field.key] ?? 0) + 1;
+        selectionSeq.current[field.key] = currentSeq;
 
         if (!file) {
+            const oldUrl = previewUrls.current[field.key];
+            if (oldUrl) URL.revokeObjectURL(oldUrl);
             delete previewUrls.current[field.key];
+            setProcessingFields((current) => {
+                const next = { ...current };
+                delete next[field.key];
+                return next;
+            });
             setFiles((current) => {
                 const next = { ...current };
                 delete next[field.key];
@@ -265,23 +368,65 @@ export default function Register({
             return;
         }
 
-        if (file.size > 10 * 1024 * 1024) {
-            toast.error(`${field.label} melebihi batas 10 MB.`);
-            return;
-        }
         if (!isFileAllowed(field, file)) {
             toast.error(`Format berkas ${field.label} tidak sesuai.`);
             return;
         }
 
-        const previewUrl = URL.createObjectURL(file);
+        const imageSelected = isImageFile(file);
+        if (!imageSelected && file.size > MAX_FILE_SIZE_BYTES) {
+            toast.error(`${field.label} melebihi batas 10 MB.`);
+            return;
+        }
+        if (imageSelected && file.size > MAX_RAW_IMAGE_BYTES) {
+            toast.error(`${field.label} melebihi batas 10 MB.`);
+            return;
+        }
+
+        let processedFile = file;
+        if (imageSelected && file.size >= 1024 * 1024) {
+            setProcessingFields((current) => ({
+                ...current,
+                [field.key]: true,
+            }));
+            try {
+                processedFile = await compressImageFile(file);
+            } finally {
+                if (selectionSeq.current[field.key] === currentSeq) {
+                    setProcessingFields((current) => {
+                        const next = { ...current };
+                        delete next[field.key];
+                        return next;
+                    });
+                }
+            }
+        }
+
+        if (selectionSeq.current[field.key] !== currentSeq) {
+            return;
+        }
+
+        if (processedFile.size > MAX_FILE_SIZE_BYTES) {
+            toast.error(`${field.label} melebihi batas 10 MB.`);
+            return;
+        }
+
+        const oldUrl = previewUrls.current[field.key];
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+
+        const previewUrl = URL.createObjectURL(processedFile);
         previewUrls.current[field.key] = previewUrl;
-        setFiles((current) => ({ ...current, [field.key]: file }));
+        setFiles((current) => ({ ...current, [field.key]: processedFile }));
         setPreviews((current) => ({ ...current, [field.key]: previewUrl }));
     };
 
     const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
+
+        if (isAnyFieldProcessing) {
+            toast.error('Tunggu proses optimasi foto selesai terlebih dahulu.');
+            return;
+        }
 
         for (const field of REQUIRED_TEXT_FIELDS) {
             if (!data[field]) {
@@ -295,12 +440,19 @@ export default function Register({
                 return;
             }
         }
+        if (totalUploadBytes > MAX_TOTAL_UPLOAD_BYTES) {
+            toast.error(
+                'Total ukuran seluruh berkas melebihi batas 90 MB. Kecilkan ukuran file PDF atau foto terlebih dahulu.',
+            );
+            return;
+        }
         if (turnstileSiteKey && !turnstileToken) {
             toast.error('Selesaikan verifikasi keamanan terlebih dahulu.');
             return;
         }
 
         setIsSubmitting(true);
+        setUploadProgress(0);
         const formData = new FormData();
         Object.entries(data).forEach(([key, value]) =>
             formData.append(key, value),
@@ -314,31 +466,29 @@ export default function Register({
         try {
             const response = await axios.post('/register', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' },
+                timeout: UPLOAD_TIMEOUT_MS,
+                onUploadProgress: (progressEvent) => {
+                    if (!progressEvent.total) return;
+                    const percent = Math.min(
+                        100,
+                        Math.round(
+                            (progressEvent.loaded * 100) / progressEvent.total,
+                        ),
+                    );
+                    setUploadProgress(percent);
+                },
             });
             if (response.data.success) {
                 toast.success('Pendaftaran berhasil dikirim!');
                 setSuccess(true);
             }
         } catch (error: unknown) {
-            const responseData = axios.isAxiosError(error)
-                ? error.response?.data
-                : null;
-            const validationErrors = responseData?.errors as
-                | Record<string, string[]>
-                | undefined;
-            const message =
-                responseData?.error ??
-                (validationErrors
-                    ? Object.values(validationErrors)[0]?.[0]
-                    : null) ??
-                responseData?.message;
-            toast.error(
-                message ?? 'Gagal mengirim pendaftaran. Silakan coba lagi.',
-            );
+            toast.error(resolveRegistrationErrorMessage(error));
             setTurnstileToken('');
             setTurnstileResetKey((current) => current + 1);
         } finally {
             setIsSubmitting(false);
+            setUploadProgress(null);
         }
     };
 
@@ -754,6 +904,9 @@ export default function Register({
                                     {FILE_FIELDS.map((field) => {
                                         const file = files[field.key];
                                         const preview = previews[field.key];
+                                        const isProcessing = Boolean(
+                                            processingFields[field.key],
+                                        );
                                         const imageFile =
                                             file?.type.startsWith('image/');
                                         const inputId = `file-${field.key}`;
@@ -772,7 +925,7 @@ export default function Register({
                                                     accept={field.accept}
                                                     className="sr-only"
                                                     onChange={(event) => {
-                                                        handleFileChange(
+                                                        void handleFileChange(
                                                             field,
                                                             event.target
                                                                 .files?.[0] ??
@@ -782,7 +935,28 @@ export default function Register({
                                                     }}
                                                 />
 
-                                                {file && preview ? (
+                                                {isProcessing ? (
+                                                    <Attachment
+                                                        state="idle"
+                                                        className="min-h-20 w-full"
+                                                    >
+                                                        <AttachmentMedia>
+                                                            <Loader2 className="animate-spin" />
+                                                        </AttachmentMedia>
+                                                        <AttachmentContent>
+                                                            <AttachmentTitle>
+                                                                Mengoptimalkan
+                                                                foto...
+                                                            </AttachmentTitle>
+                                                            <AttachmentDescription>
+                                                                Menyesuaikan
+                                                                ukuran agar
+                                                                lebih cepat
+                                                                diunggah
+                                                            </AttachmentDescription>
+                                                        </AttachmentContent>
+                                                    </Attachment>
+                                                ) : file && preview ? (
                                                     <Attachment className="w-full">
                                                         <AttachmentMedia
                                                             variant={
@@ -833,7 +1007,7 @@ export default function Register({
                                                                 type="button"
                                                                 aria-label={`Hapus ${field.label}`}
                                                                 onClick={() =>
-                                                                    handleFileChange(
+                                                                    void handleFileChange(
                                                                         field,
                                                                         null,
                                                                     )
@@ -893,6 +1067,30 @@ export default function Register({
                                         );
                                     })}
                                 </div>
+
+                                {selectedFilesCount > 0 && (
+                                    <div
+                                        className={cn(
+                                            'flex flex-col gap-1 rounded-lg border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between',
+                                            isTotalOverLimit
+                                                ? 'border-destructive/50 bg-destructive/5 text-destructive'
+                                                : 'border-border bg-muted/40 text-muted-foreground',
+                                        )}
+                                    >
+                                        <span>
+                                            {selectedFilesCount} dari{' '}
+                                            {FILE_FIELDS.length} berkas dipilih
+                                            {isTotalOverLimit
+                                                ? ' — melebihi batas total 90 MB, kecilkan ukuran PDF/foto terlebih dahulu.'
+                                                : ' · Foto besar dioptimalkan otomatis.'}
+                                        </span>
+                                        <span className="font-medium tabular-nums">
+                                            Total:{' '}
+                                            {readableFileSize(totalUploadBytes)}{' '}
+                                            / 90 MB
+                                        </span>
+                                    </div>
+                                )}
                             </section>
 
                             <Separator />
@@ -908,6 +1106,8 @@ export default function Register({
                                     size="lg"
                                     disabled={
                                         isSubmitting ||
+                                        isAnyFieldProcessing ||
+                                        isTotalOverLimit ||
                                         (Boolean(turnstileSiteKey) &&
                                             !turnstileToken)
                                     }
@@ -916,12 +1116,37 @@ export default function Register({
                                     {isSubmitting ? (
                                         <>
                                             <Loader2 className="animate-spin" />
-                                            Mengunggah dan menyimpan...
+                                            {uploadProgress !== null &&
+                                            uploadProgress < 100
+                                                ? `Mengunggah berkas (${uploadProgress}%)...`
+                                                : 'Memverifikasi & memindai berkas...'}
                                         </>
                                     ) : (
                                         'Kirim Pendaftaran'
                                     )}
                                 </Button>
+                                {isSubmitting && (
+                                    <div className="space-y-1.5">
+                                        <div className="bg-muted h-2 w-full overflow-hidden rounded-full">
+                                            <div
+                                                className={cn(
+                                                    'h-full rounded-full bg-[#1a4d2e] transition-all duration-200',
+                                                    uploadProgress === 100 &&
+                                                        'animate-pulse',
+                                                )}
+                                                style={{
+                                                    width: `${uploadProgress ?? 0}%`,
+                                                }}
+                                            />
+                                        </div>
+                                        <p className="text-muted-foreground text-center text-xs">
+                                            {uploadProgress !== null &&
+                                            uploadProgress < 100
+                                                ? 'Jangan tutup halaman sampai proses unggah selesai.'
+                                                : 'Berkas diterima server, sedang memindai keamanan & menyimpan data...'}
+                                        </p>
+                                    </div>
+                                )}
                                 <p className="text-muted-foreground text-center text-xs">
                                     Pastikan seluruh data dan berkas sudah benar
                                     sebelum dikirim.

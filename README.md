@@ -15,7 +15,7 @@
 </p>
 
 <div align="center">
-  <a href="https://github.com/Inur123/web-lala/releases/tag/v1.6.3"><img src="https://img.shields.io/badge/Rilis-v1.6.3-166534.svg?style=flat" alt="Rilis v1.6.3" /></a>
+  <a href="https://github.com/Inur123/web-lala/releases/tag/v1.7.0"><img src="https://img.shields.io/badge/Rilis-v1.7.0-166534.svg?style=flat" alt="Rilis v1.7.0" /></a>
   <a href="https://laravel.com"><img src="https://img.shields.io/badge/Laravel-13-FF2D20.svg?style=flat&logo=laravel&logoColor=white" alt="Laravel" /></a>
   <a href="https://react.dev"><img src="https://img.shields.io/badge/React-19-61DAFB.svg?style=flat&logo=react&logoColor=black" alt="React" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5-3178C6.svg?style=flat&logo=typescript&logoColor=white" alt="TypeScript" /></a>
@@ -58,9 +58,9 @@ Sistem ini memastikan pengumpulan data peserta, unggahan berkas administratif, h
 
 ## 🚀 Rilis Saat Ini
 
-Versi stabil terbaru adalah **v1.4.0 — Pengalaman Admin Mobile**.
+Versi stabil terbaru adalah **v1.7.0 — Optimasi Unggah Berkas & Pengalaman Kirim Pendaftaran**.
 
-Rilis ini menghadirkan layout admin khusus mobile dengan app bar ringkas dan lima navigasi utama: Dashboard, Seleksi, Absensi, Pengaturan, serta Profil. Tombol Absensi ditempatkan sebagai aksi utama di tengah, Profil membuka halaman pengaturan akun, dan seluruh dialog CRUD bergerak dari bawah pada perangkat mobile. Tabel Seleksi serta detail Absensi berubah menjadi kartu daftar pada layar kecil, sedangkan tampilan desktop dan seluruh URL tetap dipertahankan.
+Rilis ini menambahkan kompresi otomatis foto berukuran besar di browser sebelum diunggah, indikator serta validasi batas total ukuran berkas (maksimal 90 MB), progress bar unggahan secara real-time, dan pesan error yang spesifik untuk kendala jaringan, batas ukuran, maupun timeout.
 
 ---
 
