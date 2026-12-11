@@ -15,7 +15,7 @@
 </p>
 
 <div align="center">
-  <a href="https://github.com/Inur123/web-lala/releases/tag/v1.7.0"><img src="https://img.shields.io/badge/Rilis-v1.7.0-166534.svg?style=flat" alt="Rilis v1.7.0" /></a>
+  <a href="https://github.com/Inur123/web-lala/releases/tag/v1.7.1"><img src="https://img.shields.io/badge/Rilis-v1.7.1-166534.svg?style=flat" alt="Rilis v1.7.1" /></a>
   <a href="https://laravel.com"><img src="https://img.shields.io/badge/Laravel-13-FF2D20.svg?style=flat&logo=laravel&logoColor=white" alt="Laravel" /></a>
   <a href="https://react.dev"><img src="https://img.shields.io/badge/React-19-61DAFB.svg?style=flat&logo=react&logoColor=black" alt="React" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5-3178C6.svg?style=flat&logo=typescript&logoColor=white" alt="TypeScript" /></a>
@@ -58,9 +58,9 @@ Sistem ini memastikan pengumpulan data peserta, unggahan berkas administratif, h
 
 ## 🚀 Rilis Saat Ini
 
-Versi stabil terbaru adalah **v1.7.0 — Optimasi Unggah Berkas & Pengalaman Kirim Pendaftaran**.
+Versi stabil terbaru adalah **v1.7.1 — Perbaikan Keandalan Unggah Multi-Berkas Android**.
 
-Rilis ini menambahkan kompresi otomatis foto berukuran besar di browser sebelum diunggah, indikator serta validasi batas total ukuran berkas (maksimal 90 MB), progress bar unggahan secara real-time, dan pesan error yang spesifik untuk kendala jaringan, batas ukuran, maupun timeout.
+Rilis ini menyempurnakan fitur optimasi unggah berkas (kompresi foto otomatis, batas total 90 MB, dan progress bar real-time) dengan menyalin berkas terpilih langsung ke memori browser untuk mencegah kegagalan handle sementara di Android Chrome, serta menampilkan persentase progres terakhir saat terjadi kendala jaringan.
 
 ---
 

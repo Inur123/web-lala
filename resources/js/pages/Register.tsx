@@ -63,6 +63,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { compressImageFile } from '@/lib/compress-image';
+import { materializeFile } from '@/lib/materialize-file';
 import { cn } from '@/lib/utils';
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB per berkas
@@ -206,17 +207,28 @@ function isFileAllowed(field: FileField, file: File) {
     return isPdf || isImage;
 }
 
-function resolveRegistrationErrorMessage(error: unknown): string {
+function resolveRegistrationErrorMessage(
+    error: unknown,
+    lastProgressPercent: number,
+): string {
     if (!axios.isAxiosError(error)) {
         return 'Gagal mengirim pendaftaran. Silakan coba lagi.';
     }
 
     if (!error.response) {
-        if (error.code === 'ECONNABORTED') {
-            return 'Waktu unggah habis. Periksa jaringan internet Anda atau kecilkan ukuran berkas lalu coba lagi.';
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            return 'Perangkat Anda kehilangan koneksi internet. Periksa jaringan lalu coba lagi.';
         }
 
-        return 'Koneksi terputus saat mengunggah berkas. Periksa jaringan internet Anda lalu coba lagi.';
+        if (error.code === 'ECONNABORTED') {
+            return `Waktu unggah habis (${lastProgressPercent}%). Periksa kecepatan jaringan Anda atau kecilkan ukuran berkas lalu coba lagi.`;
+        }
+
+        if (lastProgressPercent === 0) {
+            return 'Gagal memulai unggahan berkas (0%). Pastikan sinyal internet stabil dan coba kirim ulang (atau gunakan Wi-Fi).';
+        }
+
+        return `Koneksi terputus saat mengunggah berkas (${lastProgressPercent}%). Periksa jaringan internet Anda lalu coba lagi.`;
     }
 
     const { status, data } = error.response;
@@ -383,22 +395,38 @@ export default function Register({
             return;
         }
 
-        let processedFile = file;
-        if (imageSelected && file.size >= 1024 * 1024) {
-            setProcessingFields((current) => ({
-                ...current,
-                [field.key]: true,
-            }));
-            try {
-                processedFile = await compressImageFile(file);
-            } finally {
-                if (selectionSeq.current[field.key] === currentSeq) {
-                    setProcessingFields((current) => {
-                        const next = { ...current };
-                        delete next[field.key];
-                        return next;
-                    });
-                }
+        let processedFile: File;
+        setProcessingFields((current) => ({
+            ...current,
+            [field.key]: true,
+        }));
+
+        try {
+            // Salin berkas ke memori browser agar tidak gagal dibaca saat submit
+            // (mengatasi handle `content://` sementara yang sering kedaluwarsa di Android Chrome)
+            const materializedFile = await materializeFile(file);
+            processedFile =
+                imageSelected && materializedFile.size >= 1024 * 1024
+                    ? await compressImageFile(materializedFile)
+                    : materializedFile;
+        } catch (error: unknown) {
+            if (selectionSeq.current[field.key] === currentSeq) {
+                const isEmptyFile =
+                    error instanceof Error && error.message === 'EMPTY_FILE';
+                toast.error(
+                    isEmptyFile
+                        ? `Berkas ${field.label} kosong atau rusak. Pilih berkas lain yang valid.`
+                        : `Berkas ${field.label} tidak dapat dibaca dari perangkat. Simpan berkas di memori internal (folder Download) lalu pilih ulang.`,
+                );
+            }
+            return;
+        } finally {
+            if (selectionSeq.current[field.key] === currentSeq) {
+                setProcessingFields((current) => {
+                    const next = { ...current };
+                    delete next[field.key];
+                    return next;
+                });
             }
         }
 
@@ -424,7 +452,16 @@ export default function Register({
         event.preventDefault();
 
         if (isAnyFieldProcessing) {
-            toast.error('Tunggu proses optimasi foto selesai terlebih dahulu.');
+            toast.error(
+                'Tunggu proses penyiapan berkas selesai terlebih dahulu.',
+            );
+            return;
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            toast.error(
+                'Perangkat Anda sedang offline. Aktifkan internet (Wi-Fi atau data seluler) lalu coba lagi.',
+            );
             return;
         }
 
@@ -453,6 +490,7 @@ export default function Register({
 
         setIsSubmitting(true);
         setUploadProgress(0);
+        let lastProgressPercent = 0;
         const formData = new FormData();
         Object.entries(data).forEach(([key, value]) =>
             formData.append(key, value),
@@ -465,7 +503,6 @@ export default function Register({
 
         try {
             const response = await axios.post('/register', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
                 timeout: UPLOAD_TIMEOUT_MS,
                 onUploadProgress: (progressEvent) => {
                     if (!progressEvent.total) return;
@@ -475,6 +512,7 @@ export default function Register({
                             (progressEvent.loaded * 100) / progressEvent.total,
                         ),
                     );
+                    lastProgressPercent = percent;
                     setUploadProgress(percent);
                 },
             });
@@ -483,7 +521,9 @@ export default function Register({
                 setSuccess(true);
             }
         } catch (error: unknown) {
-            toast.error(resolveRegistrationErrorMessage(error));
+            toast.error(
+                resolveRegistrationErrorMessage(error, lastProgressPercent),
+            );
             setTurnstileToken('');
             setTurnstileResetKey((current) => current + 1);
         } finally {
@@ -925,13 +965,19 @@ export default function Register({
                                                     accept={field.accept}
                                                     className="sr-only"
                                                     onChange={(event) => {
+                                                        const inputElement =
+                                                            event.currentTarget;
+                                                        const selectedFile =
+                                                            inputElement
+                                                                .files?.[0] ??
+                                                            null;
                                                         void handleFileChange(
                                                             field,
-                                                            event.target
-                                                                .files?.[0] ??
-                                                                null,
-                                                        );
-                                                        event.target.value = '';
+                                                            selectedFile,
+                                                        ).finally(() => {
+                                                            inputElement.value =
+                                                                '';
+                                                        });
                                                     }}
                                                 />
 
@@ -945,13 +991,13 @@ export default function Register({
                                                         </AttachmentMedia>
                                                         <AttachmentContent>
                                                             <AttachmentTitle>
-                                                                Mengoptimalkan
-                                                                foto...
+                                                                Menyiapkan
+                                                                berkas...
                                                             </AttachmentTitle>
                                                             <AttachmentDescription>
-                                                                Menyesuaikan
-                                                                ukuran agar
-                                                                lebih cepat
+                                                                Membaca &amp;
+                                                                mengoptimalkan
+                                                                berkas untuk
                                                                 diunggah
                                                             </AttachmentDescription>
                                                         </AttachmentContent>
